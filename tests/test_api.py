@@ -958,3 +958,59 @@ async def test_get_transaction_by_id() -> None:
     assert MOCK_CARD_ID in tx.card_identifiers
     request = mock_gql_client.execute_async.await_args.args[0]
     assert request.variable_values == {"id": "tx_active_1"}
+
+
+def test_create_ssl_context_and_client_transport() -> None:
+    """Test custom SSL context settings and attachment to client transport."""
+    import ssl
+
+    mock_ctx = MagicMock(spec=ssl.SSLContext)
+    with patch.object(api_mod.ssl, "create_default_context", return_value=mock_ctx):
+        ctx = api_mod._create_ssl_context()
+
+    assert ctx is mock_ctx
+    assert mock_ctx.maximum_version == ssl.TLSVersion.TLSv1_2
+    mock_ctx.set_ecdh_curve.assert_called_once_with("secp384r1")
+
+    client = FiftyFiveApiClient(
+        username=MOCK_USERNAME,
+        password=MOCK_PASSWORD,
+        access_token=MOCK_ACCESS_TOKEN,
+    )
+    assert isinstance(client._client.transport.ssl, ssl.SSLContext)
+    assert client._client.transport.ssl.maximum_version == ssl.TLSVersion.TLSv1_2
+
+
+async def test_homeassistant_aiohttp_transport_passes_ssl() -> None:
+    """Test HomeAssistantAIOHTTPTransport forwards ssl context to shared session.post."""
+    import ssl
+    from gql import gql
+    from gql.graphql_request import GraphQLRequest
+
+    response = MagicMock()
+    response.status = 200
+    response.reason = "OK"
+    response.headers = {"Content-Type": "application/json"}
+    response.json = AsyncMock(return_value={"data": {"ok": True}})
+
+    post_cm = MagicMock()
+    post_cm.__aenter__ = AsyncMock(return_value=response)
+    post_cm.__aexit__ = AsyncMock(return_value=None)
+
+    shared_session = MagicMock()
+    shared_session.post = MagicMock(return_value=post_cm)
+
+    ssl_ctx = api_mod._create_ssl_context()
+    transport = HomeAssistantAIOHTTPTransport(
+        url="https://example.com/graphql",
+        shared_session=shared_session,
+        ssl=ssl_ctx,
+    )
+    await transport.connect()
+    await transport.execute(GraphQLRequest(gql("query { ok }")))
+
+    _, kwargs = shared_session.post.call_args
+    assert kwargs["ssl"] is ssl_ctx
+    assert isinstance(kwargs["ssl"], ssl.SSLContext)
+    assert kwargs["ssl"].maximum_version == ssl.TLSVersion.TLSv1_2
+

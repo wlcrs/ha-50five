@@ -9,6 +9,7 @@ import calendar
 import json
 import logging
 import math
+import ssl
 import uuid
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
@@ -66,6 +67,17 @@ from .redact import censor
 
 _LOGGER = logging.getLogger(__name__)
 _ResponseT = TypeVar("_ResponseT", bound=BaseModel)
+
+
+def _create_ssl_context() -> ssl.SSLContext:
+    """Create SSL context configured for 50five API compatibility."""
+    context = ssl.create_default_context()
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
+    context.set_ecdh_curve("secp384r1")
+    return context
+
+
+_DEFAULT_SSL_CONTEXT = _create_ssl_context()
 
 
 def _extract_jwt_claims(token: str) -> dict[str, Any]:
@@ -464,9 +476,10 @@ class HomeAssistantAIOHTTPTransport(AIOHTTPTransport):
         headers: dict[str, str] | None = None,
         timeout: int | None = None,
         shared_session: aiohttp.ClientSession | None = None,
+        ssl: ssl.SSLContext | bool = True,
     ) -> None:
         """Initialize transport."""
-        super().__init__(url=url, headers=headers, timeout=timeout)
+        super().__init__(url=url, headers=headers, ssl=ssl, timeout=timeout)
         self._shared_session = shared_session
         self._connect_count = 0
 
@@ -592,6 +605,7 @@ class FiftyFiveApiClient:
         self._vat_multiplier: float | None = None
         self.provider_category: str | None = None
         self._auth_lock = asyncio.Lock()
+        self._ssl_context = _DEFAULT_SSL_CONTEXT
         self._client: Client | None = None
         self._rebuild_client()
 
@@ -648,6 +662,7 @@ class FiftyFiveApiClient:
             headers=self._get_headers(),
             timeout=30,
             shared_session=self.session,
+            ssl=self._ssl_context,
         )
         self._client = Client(transport=transport, fetch_schema_from_transport=False)
 
@@ -684,6 +699,7 @@ class FiftyFiveApiClient:
                 headers=login_headers,
                 timeout=20,
                 shared_session=self.session,
+                ssl=self._ssl_context,
             )
             login_client = Client(
                 transport=login_transport, fetch_schema_from_transport=False
